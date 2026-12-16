@@ -1,5 +1,7 @@
 import UREncoder from "../src/urEncoder";
 import URDecoder from "../src/urDecoder";
+import bytewords from "../src/bytewords";
+import { FountainEncoderPart } from "../src/fountainEncoder";
 import { makeMessageUR } from "./utils";
 
 describe('UR', () => {
@@ -34,6 +36,40 @@ describe('UR', () => {
       console.log('decoder.resultError()', decoder.resultError());
       expect(false);
     }
+  });
+
+  describe('Declared part count', () => {
+    const partOf = (seqLength: number) => {
+      const part = new FountainEncoderPart(1, seqLength, 100, 1, Buffer.from([1]));
+
+      return `ur:bytes/1-${seqLength}/${bytewords.encode(part.cbor().toString('hex'), bytewords.STYLES.MINIMAL)}`;
+    }
+
+    test('takes a part of 10,000 and no more', () => {
+      const decoder = new URDecoder();
+
+      expect(decoder.receivePart(partOf(10000))).toBe(true);
+      expect(decoder.expectedPartCount()).toBe(10000);
+      expect(() => new URDecoder().receivePart(partOf(10001))).toThrow('Invalid Sequence Component');
+      expect(() => new URDecoder().receivePart(partOf(4294967295))).toThrow('Invalid Sequence Component');
+    });
+
+    test('takes another limit', () => {
+      expect(new URDecoder(undefined, undefined, 50).receivePart(partOf(50))).toBe(true);
+      expect(() => new URDecoder(undefined, undefined, 50).receivePart(partOf(51))).toThrow('Invalid Sequence Component');
+      expect(new URDecoder(undefined, undefined, 20000).receivePart(partOf(20000))).toBe(true);
+    });
+
+    test('refuses a count that is no number', () => {
+      expect(() => new URDecoder().receivePart(partOf(5).replace('1-5', '1-x'))).toThrow('Invalid Sequence Component');
+    });
+  });
+
+  test('refuses a part that declares an array of billions of items', () => {
+    const start = Date.now();
+
+    expect(() => new URDecoder().receivePart('ur:bytes/1-2/nyzmzmzmzmadfxvwpswz')).toThrow();
+    expect(Date.now() - start).toBeLessThan(500);
   });
 
   describe('UR Encoder', () => {

@@ -1,6 +1,6 @@
 import FountainEncoder from "../src/fountainEncoder";
 import { chooseDegree, chooseFragments, shuffle } from "../src/fountainUtils";
-import { bufferXOR, getCRC, intToBytes } from "../src/utils";
+import { bufferXOR, getCRC, intToBytes, sha256Hash } from "../src/utils";
 import Xoshiro from "../src/xoshiro";
 import { makeMessage } from "./utils";
 import randomSampler from "@keystonehq/alias-sampling";
@@ -52,6 +52,15 @@ describe('Shuffle', () => {
     ]
 
     expect(result).toEqual(expectedResult);
+  });
+
+  test('a shorter shuffle is the start of the full one', () => {
+    const values = [...new Array(50)].map((_, index) => index);
+    const full = shuffle(values, new Xoshiro(Buffer.from('Wolf')));
+
+    [0, 1, 7, 50].forEach(count => {
+      expect(shuffle(values, new Xoshiro(Buffer.from('Wolf')), count)).toEqual(full.slice(0, count));
+    });
   });
 });
 
@@ -129,6 +138,19 @@ describe('Fragments', () => {
 
     expect(fragmentIndexes).toEqual(expectedDegrees);
   });
+
+  // The indexes as 1.1.13 gives them, hashed
+  test.each([
+    [50, 263, '3cbd0321a9c7267e33de9a874f5a34991a8dacf7eb5114660dfce782be97375c'],
+    [333, 1428, '58d66b4c2147b0540e113e3e68a0b08164f70dbe349b32af40426ef033b2f0b0'],
+    [1000, 2907, 'a74e6d7915f9033802706853925088fb14a82857ae437c069e1ae4220cddab1a'],
+    [2500, 7679, '01991bde0d80fc4c6b5d80b77057568330e9f3c6cb6e0e6c4bbac2b1d60db867']
+  ])('choose fragments of a message of %d', (seqLength, count, hash) => {
+    const chosen = [...new Array(25)].map((_, index) => chooseFragments(seqLength + 1 + index, seqLength, 0x167aa07));
+
+    expect(chosen.reduce((total, indexes) => total + indexes.length, 0)).toBe(count);
+    expect(sha256Hash(JSON.stringify(chosen)).toString('hex')).toBe(hash);
+  });
 });
 
 describe('XOR', () => {
@@ -151,5 +173,25 @@ describe('XOR', () => {
     data3 = bufferXOR(data3, data1);
 
     expect(data3.equals(data2)).toBe(true)
+  });
+
+  test('covers every byte, whatever the length and the place in memory', () => {
+    const bytes = new Xoshiro(Buffer.from('Wolf')).nextData(80);
+    const memory = Buffer.from(bytes);
+
+    [0, 1, 2, 3, 4, 5, 7, 8, 13, 33].forEach(length => {
+      [0, 1, 2, 3].forEach(offset => {
+        const first = memory.slice(offset, offset + length);
+        const second = memory.slice(40 + offset, 40 + offset + length);
+        const expected = [...first].map((byte, index) => byte ^ second[index]);
+
+        expect([...bufferXOR(first, second)]).toEqual(expected);
+      });
+    });
+
+    expect([...memory]).toEqual(bytes);
+    expect([...bufferXOR(memory.slice(0, 6), memory.slice(6, 9))]).toEqual(
+      [...bytes.slice(0, 3).map((byte, index) => byte ^ bytes[6 + index]), ...bytes.slice(3, 6)]
+    );
   });
 });

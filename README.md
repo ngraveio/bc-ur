@@ -88,3 +88,11 @@ else {
 }
 
 ```
+
+A part of a multi-part message declares how many parts the message has, and the cost of decoding
+each part grows with that number. `URDecoder` throws on a part that declares more than 10,000. Pass
+another limit as the third argument:
+
+```js
+const decoder = new URDecoder(undefined, undefined, 2000)
+```

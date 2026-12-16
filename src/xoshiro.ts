@@ -1,76 +1,76 @@
 import { sha256Hash } from "./utils";
 import BigNumber from 'bignumber.js'
-import JSBI from 'jsbi'
 
-const MAX_UINT64 = 0xFFFFFFFFFFFFFFFF;
-const rotl = (x: JSBI, k: number): JSBI => JSBI.bitwiseXor(
-  JSBI.asUintN(64, JSBI.leftShift(x, JSBI.BigInt(k))),
-  JSBI.BigInt(
-    JSBI.asUintN(
-      64,
-      JSBI.signedRightShift(x, (JSBI.subtract(JSBI.BigInt(64), JSBI.BigInt(k))))
-    )
-  )
-);
+const TWO_32 = 0x100000000;
 
+// xoshiro256** on 32-bit halves. A mixed part takes one draw for every fragment mixed into it,
+// and with big integers that is too slow on an engine without a JIT.
 export default class Xoshiro {
-  private s: JSBI[];
+  // The four 64-bit words of the state, the high half of each first
+  private s: Uint32Array;
+  // The 64-bit word rolled last
+  private high = 0;
+  private low = 0;
 
   constructor(seed: Buffer) {
     const digest = sha256Hash(seed);
 
-    this.s = [JSBI.BigInt(0), JSBI.BigInt(0), JSBI.BigInt(0), JSBI.BigInt(0)];
-    this.setS(digest);
+    this.s = new Uint32Array(8).map((_, index) => digest.readUInt32BE(index * 4));
   }
 
-  private setS(digest: Buffer) {
-    for (let i = 0; i < 4; i++) {
-      let o = i * 8;
-      let v = JSBI.BigInt(0);
-      for (let n = 0; n < 8; n++) {
-        v = JSBI.asUintN(64, JSBI.leftShift(v, JSBI.BigInt(8)));
-        v = JSBI.asUintN(64, JSBI.bitwiseOr(v, JSBI.BigInt(digest[o + n])));
-      }
-      this.s[i] = JSBI.asUintN(64, v);
-    }
-  }
+  private roll(): void {
+    const s = this.s;
 
-  private roll(): JSBI {
-    const result = JSBI.asUintN(
-      64,
-      JSBI.multiply(
-        rotl(
-          JSBI.asUintN(64, JSBI.multiply(this.s[1], JSBI.BigInt(5))),
-          7
-        ),
-        JSBI.BigInt(9)
-      )
-    );
+    // result = rotl(s[1] * 5, 7) * 9
+    const low5 = s[3] * 5;
+    const high5 = s[2] * 5 + Math.floor(low5 / TWO_32);
+    const low9 = ((low5 << 7 | (high5 >>> 0) >>> 25) >>> 0) * 9;
+    const high9 = ((high5 << 7 | (low5 >>> 0) >>> 25) >>> 0) * 9 + Math.floor(low9 / TWO_32);
+    this.high = high9 >>> 0;
+    this.low = low9 >>> 0;
 
-    const t = JSBI.asUintN(64, JSBI.leftShift(this.s[1], JSBI.BigInt(17)));
+    // t = s[1] << 17
+    const highT = s[2] << 17 | s[3] >>> 15;
+    const lowT = s[3] << 17;
 
-    this.s[2] = JSBI.asUintN(64, JSBI.bitwiseXor(this.s[2], JSBI.BigInt(this.s[0])));
-    this.s[3] = JSBI.asUintN(64, JSBI.bitwiseXor(this.s[3], JSBI.BigInt(this.s[1])));
-    this.s[1] = JSBI.asUintN(64, JSBI.bitwiseXor(this.s[1], JSBI.BigInt(this.s[2])));
-    this.s[0] = JSBI.asUintN(64, JSBI.bitwiseXor(this.s[0], JSBI.BigInt(this.s[3])));
+    // s[2] ^= s[0]
+    s[4] ^= s[0];
+    s[5] ^= s[1];
+    // s[3] ^= s[1]
+    s[6] ^= s[2];
+    s[7] ^= s[3];
+    // s[1] ^= s[2]
+    s[2] ^= s[4];
+    s[3] ^= s[5];
+    // s[0] ^= s[3]
+    s[0] ^= s[6];
+    s[1] ^= s[7];
 
-    this.s[2] = JSBI.asUintN(64, JSBI.bitwiseXor(this.s[2], JSBI.BigInt(t)));
+    // s[2] ^= t
+    s[4] ^= highT;
+    s[5] ^= lowT;
 
-    this.s[3] = JSBI.asUintN(64, rotl(this.s[3], 45));
-
-    return result;
+    // s[3] = rotl(s[3], 45)
+    const high3 = s[6];
+    const low3 = s[7];
+    s[6] = low3 << 13 | high3 >>> 19;
+    s[7] = high3 << 13 | low3 >>> 19;
   }
 
   next = (): BigNumber => {
-    return new BigNumber(this.roll().toString())
+    this.roll();
+
+    return new BigNumber(this.high).times(TWO_32).plus(this.low);
   }
 
-  nextDouble = (): BigNumber => {
-    return new BigNumber(this.roll().toString()).div(MAX_UINT64 + 1)
+  nextDouble = (): number => {
+    this.roll();
+
+    return (this.high * TWO_32 + this.low) / (TWO_32 * TWO_32);
   }
 
   nextInt = (low: number, high: number): number => {
-    return Math.floor((this.nextDouble().toNumber() * (high - low + 1)) + low);
+    return Math.floor((this.nextDouble() * (high - low + 1)) + low);
   }
 
   nextByte = () => this.nextInt(0, 255);
