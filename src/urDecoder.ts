@@ -6,6 +6,8 @@ import { InvalidSchemeError, InvalidPathLengthError, InvalidTypeError, InvalidSe
 import UR from './ur';
 import { FountainEncoderPart } from './fountainEncoder';
 
+const MAX_PART_COUNT = 10000;
+
 export default class URDecoder {
   private expected_type: string;
   private result: UR | undefined;
@@ -13,7 +15,8 @@ export default class URDecoder {
 
   constructor(
     private fountainDecoder: FountainDecoder = new FountainDecoder(),
-    public type: string = 'bytes'
+    public type: string = 'bytes',
+    private maxPartCount: number = MAX_PART_COUNT
   ) {
     assert(isURType(type), 'Invalid UR type');
 
@@ -115,6 +118,12 @@ export default class URDecoder {
 
     const [seq, fragment] = components;
     const [seqNum, seqLength] = URDecoder.parseSequenceComponent(seq);
+
+    // What one part costs grows with the part count the code declares
+    if (!(seqLength <= this.maxPartCount)) {
+      throw new InvalidSequenceComponentError();
+    }
+
     const cbor = bytewords.decode(fragment, bytewords.STYLES.MINIMAL);
     const part = FountainEncoderPart.fromCBOR(cbor);
 

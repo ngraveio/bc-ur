@@ -1,34 +1,58 @@
-import { arrayContains, arraysEqual, bufferXOR, getCRC, setDifference, split } from "./utils";
+import { bufferXOR, getCRC } from "./utils";
 import { chooseFragments } from "./fountainUtils";
 import { FountainEncoderPart } from "./fountainEncoder";
 import { InvalidChecksumError } from "./errors";
+import IndexSet from "./indexSet";
 
 export class FountainDecoderPart {
+  // Fragments of the parts taken out of `_indexes`, still mixed into `_fragment`
+  private takenOut: Buffer[] = [];
+
   constructor(
-    private _indexes: number[],
+    private _indexes: IndexSet,
     private _fragment: Buffer
   ) { }
 
   get indexes() { return this._indexes; }
-  get fragment() { return this._fragment; }
+
+  // Worked out on demand: a part that is dropped in the end never needs its bytes
+  get fragment() {
+    this._fragment = this.takenOut.reduce((fragment, other) => bufferXOR(fragment, other), this._fragment);
+    this.takenOut = [];
+
+    return this._fragment;
+  }
 
   public static fromEncoderPart(encoderPart: FountainEncoderPart) {
     const indexes = chooseFragments(encoderPart.seqNum, encoderPart.seqLength, encoderPart.checksum);
     const fragment = encoderPart.fragment;
 
-    return new FountainDecoderPart(indexes, fragment);
+    return new FountainDecoderPart(IndexSet.from(indexes, encoderPart.seqLength), fragment);
   }
 
   public isSimple() {
-    return this.indexes.length === 1;
+    return this.indexes.size === 1;
+  }
+
+  /**
+   * Whether the other parts already hold everything this one was mixed from
+   */
+  public isEmpty() {
+    return this.indexes.size === 0;
+  }
+
+  /**
+   * Takes `part` out of this one, if all the fragments mixed into it are mixed into this one too
+   */
+  public reduceBy(part: FountainDecoderPart): void {
+    if (part.indexes.isSubsetOf(this.indexes)) {
+      this.indexes.remove(part.indexes);
+      this.takenOut.push(part.fragment);
+    }
   }
 }
 
 type PartIndexes = number[];
-interface PartDict {
-  key: PartIndexes;
-  value: FountainDecoderPart;
-}
 
 export default class FountainDecoder {
   private error: Error | undefined;
@@ -37,28 +61,25 @@ export default class FountainDecoder {
   private expectedChecksum: number = 0;
   private expectedFragmentLength: number = 0;
   private processedPartsCount: number = 0;
-  private expectedPartIndexes: PartIndexes = [];
-  private lastPartIndexes: PartIndexes = [];
+  private expectedFragmentCount: number = 0;
+  private lastPart: FountainEncoderPart | undefined = undefined;
   private queuedParts: FountainDecoderPart[] = [];
-  private receivedPartIndexes: PartIndexes = [];
-  private mixedParts: PartDict[] = [];
-  private simpleParts: PartDict[] = [];
-
+  private mixedParts: FountainDecoderPart[] = [];
+  // By the index of their fragment, in the order they came in
+  private simpleParts: Map<number, FountainDecoderPart> = new Map();
 
   private validatePart(part: FountainEncoderPart) {
     // If this is the first part we've seen
-    if (this.expectedPartIndexes.length === 0) {
+    if (this.expectedFragmentCount === 0) {
       // Record the things that all the other parts we see will have to match to be valid.
-      [...new Array(part.seqLength)]
-        .forEach((_, index) => this.expectedPartIndexes.push(index));
-
+      this.expectedFragmentCount = part.seqLength;
       this.expectedMessageLength = part.messageLength;
       this.expectedChecksum = part.checksum;
       this.expectedFragmentLength = part.fragment.length;
     }
     else {
       // If this part's values don't match the first part's values, throw away the part
-      if (this.expectedPartIndexes.length !== part.seqLength) {
+      if (this.expectedFragmentCount !== part.seqLength) {
         return false;
       }
       if (this.expectedMessageLength !== part.messageLength) {
@@ -76,53 +97,37 @@ export default class FountainDecoder {
     return true;
   }
 
-  private reducePartByPart(a: FountainDecoderPart, b: FountainDecoderPart): FountainDecoderPart {
-    // If the fragments mixed into `b` are a strict (proper) subset of those in `a`...
-    if (arrayContains(a.indexes, b.indexes)) {
-      const newIndexes = setDifference(a.indexes, b.indexes);
-      const newFragment = bufferXOR(a.fragment, b.fragment);
-
-      return new FountainDecoderPart(newIndexes, newFragment);
-    } else {
-      // `a` is not reducable by `b`, so return a
-      return a;
-    }
-  }
-
   private reduceMixedBy(part: FountainDecoderPart): void {
-    const newMixed: PartDict[] = [];
+    const newMixed: FountainDecoderPart[] = [];
 
-    this.mixedParts
-      .map(({ value: mixedPart }) => this.reducePartByPart(mixedPart, part))
-      .forEach(reducedPart => {
-        if (reducedPart.isSimple()) {
-          this.queuedParts.push(reducedPart)
-        } else {
-          newMixed.push({ key: reducedPart.indexes, value: reducedPart })
-        }
-      })
+    this.mixedParts.forEach(mixedPart => {
+      mixedPart.reduceBy(part);
+
+      if (mixedPart.isSimple()) {
+        this.queuedParts.push(mixedPart)
+      } else if (!mixedPart.isEmpty()) {
+        newMixed.push(mixedPart)
+      }
+    })
 
     this.mixedParts = newMixed;
   }
 
   private processSimplePart(part: FountainDecoderPart): void {
     // Don't process duplicate parts
-    const fragmentIndex = part.indexes[0]
+    const fragmentIndex = part.indexes.first;
 
-    if (this.receivedPartIndexes.includes(fragmentIndex)) {
+    if (this.simpleParts.has(fragmentIndex)) {
       return;
     }
 
-    this.simpleParts.push({ key: part.indexes, value: part });
-    this.receivedPartIndexes.push(fragmentIndex);
+    this.simpleParts.set(fragmentIndex, part);
 
     // If we've received all the parts
-    if (arraysEqual(this.receivedPartIndexes, this.expectedPartIndexes)) {
+    if (this.simpleParts.size === this.expectedFragmentCount) {
       // Reassemble the message from its fragments
-      const sortedParts = this.simpleParts
-        .map(({ value }) => value)
-        .sort((a, b) => (a.indexes[0] - b.indexes[0]))
-      const message = FountainDecoder.joinFragments(sortedParts.map(part => part.fragment), this.expectedMessageLength)
+      const fragments = this.getExpectedPartIndexes().map(index => this.simpleParts.get(index)!.fragment);
+      const message = FountainDecoder.joinFragments(fragments, this.expectedMessageLength)
       const checksum = getCRC(message);
 
       if (checksum === this.expectedChecksum) {
@@ -138,22 +143,22 @@ export default class FountainDecoder {
 
   private processMixedPart(part: FountainDecoderPart): void {
     // Don't process duplicate parts
-    if (this.mixedParts.some(({ key: indexes }) => arraysEqual(indexes, part.indexes))) {
+    if (this.mixedParts.some(({ indexes }) => indexes.equals(part.indexes))) {
       return;
     }
 
     // Reduce this part by all the others
-    let p2 = this.simpleParts.reduce((acc, { value: p }) => this.reducePartByPart(acc, p), part)
-    p2 = this.mixedParts.reduce((acc, { value: p }) => this.reducePartByPart(acc, p), p2)
+    this.simpleParts.forEach(simplePart => part.reduceBy(simplePart));
+    this.mixedParts.forEach(mixedPart => part.reduceBy(mixedPart));
 
     // If the part is now simple
-    if (p2.isSimple()) {
+    if (part.isSimple()) {
       // Add it to the queue
-      this.queuedParts.push(p2);
-    } else {
-      this.reduceMixedBy(p2);
+      this.queuedParts.push(part);
+    } else if (!part.isEmpty()) {
+      this.reduceMixedBy(part);
 
-      this.mixedParts.push({ key: p2.indexes, value: p2 });
+      this.mixedParts.push(part);
     }
   }
 
@@ -184,10 +189,8 @@ export default class FountainDecoder {
       return false;
     }
 
-    const decoderPart = FountainDecoderPart.fromEncoderPart(encoderPart);
-
-    this.lastPartIndexes = decoderPart.indexes;
-    this.queuedParts.push(decoderPart);
+    this.lastPart = encoderPart;
+    this.queuedParts.push(FountainDecoderPart.fromEncoderPart(encoderPart));
 
     while (!this.isComplete() && this.queuedParts.length > 0) {
       this.processQueuedItem();
@@ -219,19 +222,21 @@ export default class FountainDecoder {
   }
 
   public expectedPartCount(): number {
-    return this.expectedPartIndexes.length;
+    return this.expectedFragmentCount;
   }
 
   public getExpectedPartIndexes(): PartIndexes {
-    return [...this.expectedPartIndexes]
+    return [...new Array(this.expectedFragmentCount)].map((_, index) => index);
   }
 
   public getReceivedPartIndexes(): PartIndexes {
-    return [...this.receivedPartIndexes]
+    return [...this.simpleParts.keys()];
   }
 
   public getLastPartIndexes(): PartIndexes {
-    return [...this.lastPartIndexes]
+    return this.lastPart
+      ? chooseFragments(this.lastPart.seqNum, this.lastPart.seqLength, this.lastPart.checksum)
+      : [];
   }
 
   public estimatedPercentComplete(): number {
@@ -262,7 +267,7 @@ export default class FountainDecoder {
       return 0;
     }
 
-    return this.receivedPartIndexes.length / expectedPartCount;
+    return this.simpleParts.size / expectedPartCount;
   }
 }
 

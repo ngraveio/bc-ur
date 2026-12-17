@@ -1,7 +1,7 @@
 import assert from "assert";
 import { bufferXOR, getCRC, split, toUint32 } from "./utils";
 import { chooseFragments } from "./fountainUtils";
-import { cborEncode, cborDecode } from './cbor';
+import { cborEncode, CborReader } from './cbor';
 
 export class FountainEncoderPart {
   constructor(
@@ -35,26 +35,26 @@ export class FountainEncoderPart {
   }
 
   public static fromCBOR(cborPayload: string | Buffer) {
-    const [
-      seqNum,
-      seqLength,
-      messageLength,
-      checksum,
-      fragment,
-    ] = cborDecode(cborPayload);
+    const reader = new CborReader(
+      Buffer.isBuffer(cborPayload) ? cborPayload : Buffer.from(cborPayload, 'hex')
+    );
 
-    assert(typeof seqNum === 'number');
-    assert(typeof seqLength === 'number');
-    assert(typeof messageLength === 'number');
-    assert(typeof checksum === 'number');
-    assert(Buffer.isBuffer(fragment) && fragment.length > 0);
+    assert(reader.readArrayLength() === 5, 'Invalid part: expected five items');
+
+    const seqNum = reader.readUint32();
+    const seqLength = reader.readUint32();
+    const messageLength = reader.readUint32();
+    const checksum = reader.readUint32();
+    const fragment = reader.readBytes();
+
+    assert(fragment.length > 0, 'Invalid part: empty fragment');
 
     return new FountainEncoderPart(
       seqNum,
       seqLength,
       messageLength,
       checksum,
-      Buffer.from(fragment),
+      fragment,
     )
   }
 }

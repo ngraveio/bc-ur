@@ -1,5 +1,7 @@
-import FountainEncoder from "../src/fountainEncoder";
-import FountainDecoder from "../src/fountainDecoder";
+import FountainEncoder, { FountainEncoderPart } from "../src/fountainEncoder";
+import FountainDecoder, { FountainDecoderPart } from "../src/fountainDecoder";
+import IndexSet from "../src/indexSet";
+import * as utils from "../src/utils";
 import { makeMessage } from "./utils";
 
 describe('Fountain Decoder', () => {
@@ -23,6 +25,92 @@ describe('Fountain Decoder', () => {
     }
 
   });
+
+  test('needs as many parts as 1.1.13 when every third is lost', () => {
+    const partCounts = [...new Array(24)].map((_, index) => {
+      const message = makeMessage((index + 1) * 137, `Wolf-${index + 1}`);
+      const encoder = new FountainEncoder(message, 30, index % 2 ? 200 : 0);
+      const decoder = new FountainDecoder();
+      let received = 0;
+
+      for (let sent = 0; !decoder.isComplete(); sent++) {
+        const part = encoder.nextPart();
+
+        if (sent % 3 !== 1) {
+          decoder.receivePart(part);
+          received++;
+        }
+      }
+
+      expect(decoder.resultMessage().equals(message)).toBe(true);
+
+      return received;
+    });
+
+    expect(partCounts).toEqual([5, 12, 17, 30, 31, 42, 42, 57, 56, 70, 61, 90, 76, 128, 89, 147, 99, 148, 106, 169, 143, 211, 129, 248]);
+  });
+
+  test('reports the parts it expects, has and saw last', () => {
+    const encoder = new FountainEncoder(makeMessage(300), 100);
+    const decoder = new FountainDecoder();
+
+    expect(decoder.getExpectedPartIndexes()).toEqual([]);
+    expect(decoder.getLastPartIndexes()).toEqual([]);
+
+    const [first, second] = [encoder.nextPart(), encoder.nextPart()];
+    decoder.receivePart(second);
+    decoder.receivePart(first);
+
+    expect(decoder.expectedPartCount()).toBe(3);
+    expect(decoder.getExpectedPartIndexes()).toEqual([0, 1, 2]);
+    expect(decoder.getReceivedPartIndexes()).toEqual([1, 0]);
+    expect(decoder.getLastPartIndexes()).toEqual([0]);
+    expect(decoder.getProgress()).toBeCloseTo(2 / 3);
+  });
+
+  test('works out the bytes of a mixed part once they are needed', () => {
+    const part = (indexes: number[], data: number) =>
+      new FountainDecoderPart(IndexSet.from(indexes, 4), Buffer.from([data]));
+    const bufferXOR = jest.spyOn(utils, 'bufferXOR');
+    const mixed = part([0, 1, 2], 0b1110);
+
+    mixed.reduceBy(part([0], 0b0100));
+    mixed.reduceBy(part([0, 3], 0b1111));
+    mixed.reduceBy(part([2], 0b0010));
+    expect(mixed.isSimple()).toBe(true);
+    expect(mixed.indexes.first).toBe(1);
+    expect(bufferXOR).not.toHaveBeenCalled();
+
+    expect(mixed.fragment).toEqual(Buffer.from([0b1000]));
+    expect(mixed.fragment).toEqual(Buffer.from([0b1000]));
+    expect(bufferXOR).toHaveBeenCalledTimes(2);
+
+    bufferXOR.mockRestore();
+  });
+
+  test('throws away a part of another message', () => {
+    const decoder = new FountainDecoder();
+    const part = (seqLength: number, messageLength: number, checksum: number, data: number[]) =>
+      new FountainEncoderPart(2, seqLength, messageLength, checksum, Buffer.from(data));
+
+    expect(decoder.receivePart(part(3, 6, 7, [1, 2]))).toBe(true);
+    expect(decoder.receivePart(part(4, 6, 7, [1, 2]))).toBe(false);
+    expect(decoder.receivePart(part(3, 5, 7, [1, 2]))).toBe(false);
+    expect(decoder.receivePart(part(3, 6, 8, [1, 2]))).toBe(false);
+    expect(decoder.receivePart(part(3, 6, 7, [1, 2, 3]))).toBe(false);
+    expect(decoder.getReceivedPartIndexes()).toEqual([1]);
+  });
+
+  test('fails when the message does not match its checksum', () => {
+    const decoder = new FountainDecoder();
+
+    [1, 2].forEach(seqNum => decoder.receivePart(new FountainEncoderPart(seqNum, 2, 2, 7, Buffer.from([seqNum]))));
+
+    expect(decoder.isFailure()).toBe(true);
+    expect(decoder.isComplete()).toBe(false);
+    expect(decoder.resultError()).toBe('Invalid Checksum');
+  });
+
   test('partition and join', () => {
     const message = makeMessage(1024);
     const fragmentLength = FountainEncoder.findNominalFragmentLength(message.length, 10, 100);
