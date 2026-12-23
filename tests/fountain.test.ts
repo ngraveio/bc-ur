@@ -172,3 +172,59 @@ describe("Fountain Decoder Ur", () => {
   });
 
 });
+
+describe("Fountain Decoder part count limit", () => {
+  // The first part of a message that declares `seqLength` parts of 10 bytes
+  const makeFirstPart = (seqLength: number) => ({
+    seqNum: 1,
+    seqLength,
+    messageLength: seqLength * 10,
+    checksum: 0x12345678,
+    fragment: new Uint8Array(10),
+  });
+  const makeFirstPartUr = (seqLength: number) => {
+    const { seqNum, messageLength, checksum, fragment } = makeFirstPart(seqLength);
+    const payload = [seqNum, seqLength, messageLength, checksum, fragment];
+    return UR.fromData({ type: "bytes", payload, seqNum, seqLength }).toString();
+  };
+
+  test("should refuse a part that declares too many parts, without allocating for them", () => {
+    for (const seqLength of [10001, 5000000, 4294967295]) {
+      const decoder = new FountainDecoder();
+      const urDecoder = new UrFountainDecoder();
+
+      expect(decoder.receivePart(makeFirstPart(seqLength))).toBe(false);
+      expect(urDecoder.receivePartUr(makeFirstPartUr(seqLength))).toBe(false);
+      expect(decoder.seenBlocks).toHaveLength(0);
+      expect(urDecoder.seenBlocks).toHaveLength(0);
+    }
+  });
+
+  test("should refuse a part count that is not a positive integer", () => {
+    for (const seqLength of [0, -1, 1.5, NaN, Infinity]) {
+      expect(new FountainDecoder().receivePart(makeFirstPart(seqLength))).toBe(false);
+    }
+  });
+
+  test("should accept a part count up to the limit", () => {
+    expect(new FountainDecoder().receivePart(makeFirstPart(10000))).toBe(true);
+    expect(new UrFountainDecoder().receivePartUr(makeFirstPartUr(10000))).toBe(true);
+    expect(new FountainDecoder([], 20).receivePart(makeFirstPart(20))).toBe(true);
+    expect(new FountainDecoder([], 20).receivePart(makeFirstPart(21))).toBe(false);
+    expect(new UrFountainDecoder([], 20000).receivePartUr(makeFirstPartUr(20000))).toBe(true);
+    expect(new UrFountainDecoder([], 20).receivePartUr(makeFirstPartUr(21))).toBe(false);
+  });
+
+  test("should still decode a message after a refused part", () => {
+    const myUr = make_message_ur(500);
+    const encoder = new UrFountainEncoder(myUr, 100);
+    const decoder = new UrFountainDecoder();
+
+    decoder.receivePartUr(makeFirstPartUr(5000000));
+    while (!decoder.done) {
+      decoder.receivePartUr(encoder.nextPartUr());
+    }
+
+    expect(decoder.resultUr.toString()).toEqual(myUr.toString());
+  });
+});

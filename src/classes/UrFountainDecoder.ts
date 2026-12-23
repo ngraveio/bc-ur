@@ -8,8 +8,8 @@ export class UrFountainDecoder extends FountainDecoder {
   public resultUr: UR;
   public decodedData: RegistryItem | any;
 
-  constructor(parts: UR[] | string[] = []) {
-    super();
+  constructor(parts: UR[] | string[] = [], maxPartCount?: number) {
+    super([], maxPartCount);
     parts.forEach((part) => {
       this.receivePartUr(part);
     });
@@ -92,6 +92,11 @@ export class UrFountainDecoder extends FountainDecoder {
       parsed = validateDecodedMultipart(decoded);
     } catch (e) {
       console.error(e);
+      return false;
+    }
+
+    if (!this.isPartCountAllowed(parsed.seqLength)) {
+      console.warn("Part count not allowed", parsed.seqLength);
       return false;
     }
 

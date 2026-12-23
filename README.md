@@ -874,6 +874,8 @@ while (!stop) {
 
 The `UrFountainDecoder` class is used to decode Multipart URs. It tracks the state of the decoder, including the parts that have been seen and decoded. When the first part is received, it sets the expected type and values. If subsequent parts do not match these expected values, they are skipped. To start decoding a new UR, you need to call the `reset` method.
 
+Each part declares how many parts the message has. The decoder refuses parts of a message that declares more than 10,000, because it needs memory for each of them. You can pass another limit as the second argument: `new UrFountainDecoder([], 2000)`.
+
 **State Tracking:**
 
 - `seenBlocks`: Bitmap array of seen blocks.
