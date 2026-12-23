@@ -9,6 +9,9 @@ import { CborEncoding } from "../encodingMethods/CborEncoding.js";
 
 const cborEncoder = new CborEncoding();
 
+/** Default limit for the number of parts a message can declare, see the constructor of FountainDecoder */
+export const DEFAULT_MAX_PART_COUNT = 10000;
+
 export type MultipartPayload = {
   seqNum: number;
   seqLength: number;
@@ -105,7 +108,12 @@ export class FountainDecoder {
     return this.done;
   }
 
-  constructor(parts: Uint8Array[] = []) {
+  /**
+   * @param parts parts to start with
+   * @param maxPartCount parts of a message that declares more parts than this are refused. The memory and time
+   * needed to decode grow with this number, and it comes from the scanned part itself.
+   */
+  constructor(parts: Uint8Array[] = [], protected maxPartCount: number = DEFAULT_MAX_PART_COUNT) {
     parts.forEach((part) => this.receivePart(part));
   }
 
@@ -137,6 +145,11 @@ export class FountainDecoder {
     // Set started so we know we have expected values
     this.started = true;
     this.done = false;
+  }
+
+  /** Check the declared number of parts, before anything is allocated for it */
+  protected isPartCountAllowed(partCount: number): boolean {
+    return Number.isInteger(partCount) && partCount > 0 && partCount <= this.maxPartCount;
   }
 
   /**
@@ -219,6 +232,11 @@ export class FountainDecoder {
     } catch (error) {
       // Skip receiving invalid parts
       console.warn("Cannot parse part", error);
+      return false;
+    }
+
+    if (!this.isPartCountAllowed(decodedPart.seqLength)) {
+      console.warn("Part count not allowed", decodedPart.seqLength);
       return false;
     }
 
